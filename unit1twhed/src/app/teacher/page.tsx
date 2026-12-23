@@ -467,6 +467,32 @@ function TeacherDashboardInner() {
   const [errMsg, setErrMsg] = useState("");
   const [creatingComp, setCreatingComp] = useState(false);
   const [exportingCsv, setExportingCsv] = useState(false);
+  const [savedDeviceComps, setSavedDeviceComps] = useState<
+    Array<{
+      id: number;
+      code: string;
+      title: string;
+      classroom: string;
+      status: string;
+      playersCount: number;
+      winnerName: string | null;
+      winnerScore: number;
+      createdAt: string;
+    }>
+  >([]);
+  const [savedTeamQuizzes, setSavedTeamQuizzes] = useState<
+    Array<{
+      id: number;
+      title: string;
+      classroom: string;
+      teamAName: string;
+      teamBName: string;
+      scoreA: number;
+      scoreB: number;
+      winner: string;
+      createdAt: string;
+    }>
+  >([]);
 
   const loadSounds = useCallback(async () => {
     try {
@@ -475,6 +501,20 @@ function TeacherDashboardInner() {
       if (json?.sounds) setSounds(json.sounds);
     } catch {}
   }, []);
+
+  const loadSavedCompetitions = useCallback(async () => {
+    if (!getStoredTeacherToken()) return;
+    try {
+      const res = await teacherFetch(
+        `/api/competitions?classroom=${encodeURIComponent(classroomFilter)}`
+      );
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && json?.ok) {
+        setSavedDeviceComps(json.deviceCompetitions ?? []);
+        setSavedTeamQuizzes(json.teamQuizzes ?? []);
+      }
+    } catch {}
+  }, [classroomFilter]);
 
   // Student inline edit modal state
   const [editingStudent, setEditingStudent] = useState<{
@@ -524,7 +564,8 @@ function TeacherDashboardInner() {
   useEffect(() => {
     void loadOverview();
     void loadSounds();
-  }, [loadOverview, loadSounds]);
+    void loadSavedCompetitions();
+  }, [loadOverview, loadSounds, loadSavedCompetitions]);
 
   async function handleLogout() {
     try {
@@ -725,6 +766,12 @@ function TeacherDashboardInner() {
               {creatingComp ? "⏳ جارٍ التجهيز..." : "📱 مسابقة بالأجهزة"}
             </button>
             <Link
+              href="/teacher/competitions"
+              className="rounded-xl bg-white/95 px-3.5 py-2 text-sm font-black text-mosque-deep hover:bg-white"
+            >
+              📚 سجل وطباعة المسابقات
+            </Link>
+            <Link
               href={
                 classroomFilter
                   ? `/teacher/reports?classroom=${encodeURIComponent(classroomFilter)}`
@@ -744,7 +791,10 @@ function TeacherDashboardInner() {
             </button>
             <button
               type="button"
-              onClick={() => void loadOverview()}
+              onClick={() => {
+                void loadOverview();
+                void loadSavedCompetitions();
+              }}
               className="rounded-xl border border-white/40 px-3.5 py-2 text-sm font-black hover:bg-white/10 cursor-pointer"
             >
               🔄 تحديث
@@ -938,6 +988,126 @@ function TeacherDashboardInner() {
                 🖨️ فتح خطة الدرس الكاملة القابلة للطباعة
               </Link>
             </div>
+          </div>
+        </details>
+
+        {/* Saved Competitions & Print Archive Card */}
+        <details className="card overflow-hidden">
+          <summary className="cursor-pointer select-none px-5 py-4 text-xl font-black text-mosque-deep hover:bg-mosque-mint/40">
+            🏆 سجل المسابقات المحفوظة (طباعة PDF وحفظ)
+            <span className="mr-2 rounded-full bg-mosque-mint px-3 py-0.5 text-xs font-black text-mosque-deep">
+              {savedDeviceComps.length + savedTeamQuizzes.length} مسابقة محفوظة
+            </span>
+          </summary>
+
+          <div className="space-y-4 border-t border-emerald-100 p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs font-bold text-slate-500 sm:text-sm">
+                جميع مسابقات الأجهزة الحية ومسابقات المجموعتين تُحفظ هنا مع
+                إمكانية الطباعة بصيغة PDF أو التصدير لملف Excel.
+              </p>
+              <Link
+                href="/teacher/competitions"
+                className="btn-primary px-4 py-2 text-xs sm:text-sm"
+              >
+                🖨️ فتح أرشيف المسابقات وطباعة الكل
+              </Link>
+            </div>
+
+            {savedDeviceComps.length === 0 && savedTeamQuizzes.length === 0 ? (
+              <p className="rounded-2xl bg-slate-50 p-4 text-center text-sm font-bold text-slate-400">
+                لا توجد مسابقات محفوظة بعد. ابدأ «مسابقة بالأجهزة» أو «مسابقة
+                المجموعتين» ليتم حفظها هنا.
+              </p>
+            ) : (
+              <div className="grid gap-3 lg:grid-cols-2">
+                {savedDeviceComps.slice(0, 6).map((c) => (
+                  <div
+                    key={`dev-${c.id}`}
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-100 bg-white p-3.5"
+                  >
+                    <div>
+                      <p className="text-sm font-black text-mosque-deep">
+                        📱 #{c.code} — {c.title}
+                      </p>
+                      <p className="text-xs font-bold text-slate-500">
+                        {c.classroom} • {c.playersCount} متسابق •{" "}
+                        {c.winnerName
+                          ? `🥇 ${c.winnerName} (${c.winnerScore})`
+                          : "لم تنته"}{" "}
+                        • {formatDateTimeAr(c.createdAt)}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      <Link
+                        href={`/teacher/competitions/device-${c.code}`}
+                        className="rounded-xl bg-mosque-teal px-3 py-1.5 text-xs font-black text-white hover:bg-mosque-deep"
+                      >
+                        🖨️ PDF
+                      </Link>
+                      <Link
+                        href={`/board/${c.code}`}
+                        className="rounded-xl border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs font-black text-amber-900"
+                      >
+                        👁️ اللوحة
+                      </Link>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (!window.confirm(`حذف المسابقة #${c.code}؟`)) return;
+                          await teacherFetch(`/api/competitions/${c.code}`, {
+                            method: "DELETE",
+                          });
+                          void loadSavedCompetitions();
+                        }}
+                        className="rounded-xl border border-rose-200 bg-white px-2.5 py-1.5 text-xs font-black text-rose-600 hover:bg-rose-50 cursor-pointer"
+                      >
+                        🗑️
+                      </button>
+                    </div>
+                  </div>
+                ))}
+
+                {savedTeamQuizzes.slice(0, 6).map((q) => (
+                  <div
+                    key={`team-${q.id}`}
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50/30 p-3.5"
+                  >
+                    <div>
+                      <p className="text-sm font-black text-mosque-deep">
+                        👥 {q.title}
+                      </p>
+                      <p className="text-xs font-bold text-slate-600">
+                        {q.teamAName} ({q.scoreA}) × {q.teamBName} ({q.scoreB}) •
+                        🏆 {q.winner} • {formatDateTimeAr(q.createdAt)}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      <Link
+                        href={`/teacher/competitions/team-${q.id}`}
+                        className="rounded-xl bg-mosque-teal px-3 py-1.5 text-xs font-black text-white hover:bg-mosque-deep"
+                      >
+                        🖨️ PDF
+                      </Link>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (!window.confirm(`حذف «${q.title}»؟`)) return;
+                          await teacherFetch(
+                            `/api/teacher/team-quizzes/${q.id}`,
+                            { method: "DELETE" }
+                          );
+                          void loadSavedCompetitions();
+                        }}
+                        className="rounded-xl border border-rose-200 bg-white px-2.5 py-1.5 text-xs font-black text-rose-600 hover:bg-rose-50 cursor-pointer"
+                      >
+                        🗑️
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </details>
 

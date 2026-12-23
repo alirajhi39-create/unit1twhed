@@ -96,9 +96,9 @@ async function syncCompetitionProgress(
         `UPDATE competitions
          SET status = 'reveal', reveal_started_at = NOW()
          WHERE id = $1 AND status = 'question' AND question_index = $2
-         RETURNING id, code, classroom, status, question_index AS "questionIndex",
+         RETURNING id, code, title, classroom, status, question_index AS "questionIndex",
                    duration_sec AS "durationSec", question_started_at AS "questionStartedAt",
-                   reveal_started_at AS "revealStartedAt", created_at AS "createdAt"`,
+                   reveal_started_at AS "revealStartedAt", finished_at AS "finishedAt", created_at AS "createdAt"`,
         [comp.id, comp.questionIndex]
       );
       if (res.rows[0]) {
@@ -127,11 +127,11 @@ async function syncCompetitionProgress(
       if (nextIdx >= COMPETITION_QUESTIONS.length) {
         const res = await pool.query(
           `UPDATE competitions
-           SET status = 'finished', reveal_started_at = NULL
+           SET status = 'finished', reveal_started_at = NULL, finished_at = NOW()
            WHERE id = $1 AND status = 'reveal' AND question_index = $2
-           RETURNING id, code, classroom, status, question_index AS "questionIndex",
+           RETURNING id, code, title, classroom, status, question_index AS "questionIndex",
                      duration_sec AS "durationSec", question_started_at AS "questionStartedAt",
-                     reveal_started_at AS "revealStartedAt", created_at AS "createdAt"`,
+                     reveal_started_at AS "revealStartedAt", finished_at AS "finishedAt", created_at AS "createdAt"`,
           [comp.id, comp.questionIndex]
         );
         if (res.rows[0]) {
@@ -142,9 +142,9 @@ async function syncCompetitionProgress(
           `UPDATE competitions
            SET status = 'question', question_index = $3, question_started_at = NOW(), reveal_started_at = NULL
            WHERE id = $1 AND status = 'reveal' AND question_index = $2
-           RETURNING id, code, classroom, status, question_index AS "questionIndex",
+           RETURNING id, code, title, classroom, status, question_index AS "questionIndex",
                      duration_sec AS "durationSec", question_started_at AS "questionStartedAt",
-                     reveal_started_at AS "revealStartedAt", created_at AS "createdAt"`,
+                     reveal_started_at AS "revealStartedAt", finished_at AS "finishedAt", created_at AS "createdAt"`,
           [comp.id, comp.questionIndex, nextIdx]
         );
         if (res.rows[0]) {
@@ -262,6 +262,7 @@ export async function GET(
       competition: {
         id: comp.id,
         code: comp.code,
+        title: comp.title || `مسابقة الأجهزة #${comp.code}`,
         classroom: comp.classroom,
         status: comp.status,
         questionIndex: comp.questionIndex,
@@ -269,6 +270,12 @@ export async function GET(
         durationSec,
         secondsLeft,
         revealSecondsLeft,
+        createdAt: comp.createdAt
+          ? new Date(comp.createdAt).toISOString()
+          : null,
+        finishedAt: comp.finishedAt
+          ? new Date(comp.finishedAt).toISOString()
+          : null,
         questionStartedAt: comp.questionStartedAt
           ? new Date(comp.questionStartedAt).toISOString()
           : null,
@@ -310,6 +317,7 @@ export async function PATCH(
     const { code } = await context.params;
     const body = (await req.json().catch(() => ({}))) as {
       action?: "start" | "reveal" | "next" | "finish";
+      title?: string;
     };
 
     const compRows = await db
@@ -348,7 +356,11 @@ export async function PATCH(
       if (nextIdx >= COMPETITION_QUESTIONS.length) {
         await db
           .update(competitions)
-          .set({ status: "finished", revealStartedAt: null })
+          .set({
+            status: "finished",
+            revealStartedAt: null,
+            finishedAt: new Date(),
+          })
           .where(eq(competitions.id, comp.id));
       } else {
         await db
@@ -364,7 +376,14 @@ export async function PATCH(
     } else if (body.action === "finish") {
       await db
         .update(competitions)
-        .set({ status: "finished", revealStartedAt: null })
+        .set({
+          status: "finished",
+          revealStartedAt: null,
+          finishedAt: new Date(),
+          ...(typeof body.title === "string" && body.title.trim()
+            ? { title: body.title.trim().slice(0, 100) }
+            : {}),
+        })
         .where(eq(competitions.id, comp.id));
     }
 
@@ -374,6 +393,30 @@ export async function PATCH(
       {
         ok: false,
         error: error instanceof Error ? error.message : "تعذر التحديث",
+      },
+      { status: 500 }
+    );
+  }
+}
+
+export async function DELETE(
+  req: Request,
+  context: { params: Promise<{ code: string }> }
+) {
+  if (!(await isTeacherAuthorized(req))) {
+    return Response.json({ ok: false, error: "غير مصرح" }, { status: 401 });
+  }
+
+  try {
+    await ensureSchema();
+    const { code } = await context.params;
+    await db.delete(competitions).where(eq(competitions.code, code));
+    return Response.json({ ok: true });
+  } catch (error) {
+    return Response.json(
+      {
+        ok: false,
+        error: error instanceof Error ? error.message : "تعذر الحذف",
       },
       { status: 500 }
     );

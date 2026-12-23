@@ -57,6 +57,8 @@ export default function CompetitionBoardPage() {
   const [displaySeconds, setDisplaySeconds] = useState(20);
   const [muted, setMuted] = useState(false);
   const [volume, setVolume] = useState(DEFAULT_SETTINGS.sound.volume);
+  const [schoolName, setSchoolName] = useState(DEFAULT_SETTINGS.schoolName);
+  const [teacherName, setTeacherName] = useState(DEFAULT_SETTINGS.teacherName);
   const [customSounds, setCustomSounds] = useState<
     Record<string, CustomSoundMeta>
   >({});
@@ -72,6 +74,8 @@ export default function CompetitionBoardPage() {
         if (d?.settings) {
           const norm = normalizeSettings(d.settings);
           setVolume(norm.sound.volume);
+          setSchoolName(norm.schoolName);
+          setTeacherName(norm.teacherName);
         }
       })
       .catch(() => {});
@@ -158,6 +162,26 @@ export default function CompetitionBoardPage() {
     }
   }
 
+  async function handleDownloadCsv() {
+    try {
+      const res = await teacherFetch(
+        `/api/teacher/competitions/${code}?format=csv`
+      );
+      if (!res.ok) throw new Error("failed");
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `مسابقة-${code}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch {
+      window.alert("تأكد من تسجيل دخول المعلم لتصدير ملف CSV");
+    }
+  }
+
   const joinUrl =
     typeof window !== "undefined"
       ? `${window.location.origin}/play/${code}`
@@ -182,7 +206,7 @@ export default function CompetitionBoardPage() {
       className="min-h-screen pb-12"
       onClick={() => unlockAudioContext()}
     >
-      <header className="pattern-bg text-white shadow">
+      <header className="no-print pattern-bg text-white shadow">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-4">
           <div>
             <h1 className="text-2xl font-black">
@@ -283,7 +307,23 @@ export default function CompetitionBoardPage() {
             </div>
           </section>
         ) : comp.status === "finished" ? (
-          <section className="card animate-pop p-6 sm:p-10 text-center space-y-6">
+          <section
+            className="card animate-pop p-6 sm:p-10 text-center space-y-6"
+            style={{
+              printColorAdjust: "exact",
+              WebkitPrintColorAdjust: "exact",
+            }}
+          >
+            {/* Print-Only Header */}
+            <div className="hidden print:block border-b-2 border-mosque-teal pb-3 text-right">
+              <p className="text-xs font-black text-mosque-teal">
+                🕌 {schoolName} • إشراف المعلم: {teacherName}
+              </p>
+              <p className="text-xs font-bold text-slate-500">
+                نتيجة مسابقة الأجهزة الحية #{comp.code} ({comp.classroom || "الكل"})
+              </p>
+            </div>
+
             <div>
               <div className="text-5xl sm:text-6xl">🏆🎉👑</div>
               <h2 className="mt-2 text-3xl font-black text-mosque-deep sm:text-4xl">
@@ -292,6 +332,9 @@ export default function CompetitionBoardPage() {
               <p className="mt-1 text-sm font-bold text-slate-500">
                 حُسبت النقاط بناءً على صحة الإجابة وسرعة الاستجابة
               </p>
+              <div className="no-print mt-3 inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-4 py-1 text-xs font-black text-emerald-800">
+                ✅ تم حفظ نتائج المسابقة تلقائياً في سجل المعلم
+              </div>
             </div>
 
             <TopThreePodium
@@ -299,9 +342,32 @@ export default function CompetitionBoardPage() {
               totalQuestions={comp.totalQuestions}
             />
 
-            <div className="pt-2">
-              <Link href="/teacher" className="btn-primary px-8 py-3">
-                👨‍🏫 العودة إلى لوحة المعلم
+            <div className="no-print flex flex-wrap justify-center gap-3 pt-2">
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="btn-primary px-6 py-3"
+              >
+                🖨️ طباعة المنصة والنتائج (PDF)
+              </button>
+              <Link
+                href={`/teacher/competitions/device-${comp.code}`}
+                className="btn-gold px-6 py-3"
+              >
+                📄 التقرير المفصّل (PDF)
+              </Link>
+              <button
+                type="button"
+                onClick={() => void handleDownloadCsv()}
+                className="btn-ghost px-5 py-3"
+              >
+                ⬇️ تصدير CSV
+              </button>
+              <Link href="/teacher/competitions" className="btn-ghost px-5 py-3">
+                📚 سجل المسابقات
+              </Link>
+              <Link href="/teacher" className="btn-ghost px-5 py-3">
+                👨‍🏫 لوحة المعلم
               </Link>
             </div>
           </section>
@@ -447,6 +513,22 @@ export default function CompetitionBoardPage() {
                       : "⏭️ التالي فوراً"}
                   </button>
                 )}
+                <button
+                  type="button"
+                  disabled={busyAction}
+                  onClick={() => {
+                    if (
+                      window.confirm(
+                        "هل تريد إنهاء المسابقة وحفظ نتائجها وعرض منصة الأوائل الآن؟"
+                      )
+                    ) {
+                      void sendAction("finish");
+                    }
+                  }}
+                  className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-black text-rose-700 hover:bg-rose-100 cursor-pointer"
+                >
+                  🏁 إنهاء وحفظ
+                </button>
               </div>
             </div>
           </section>

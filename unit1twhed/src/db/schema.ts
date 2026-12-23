@@ -87,12 +87,14 @@ export interface CompetitionAnswerRecord {
 export const competitions = pgTable("competitions", {
   id: serial("id").primaryKey(),
   code: text("code").notNull().unique(),
+  title: text("title").notNull().default(""),
   classroom: text("classroom").notNull().default(""),
   status: text("status").notNull().default("lobby"),
   questionIndex: integer("question_index").notNull().default(0),
   durationSec: integer("duration_sec").notNull().default(20),
   questionStartedAt: timestamp("question_started_at", { withTimezone: true }),
   revealStartedAt: timestamp("reveal_started_at", { withTimezone: true }),
+  finishedAt: timestamp("finished_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true })
     .defaultNow()
     .notNull(),
@@ -110,6 +112,37 @@ export const competitionPlayers = pgTable("competition_players", {
     .notNull()
     .default({}),
   joinedAt: timestamp("joined_at", { withTimezone: true })
+    .defaultNow()
+    .notNull(),
+});
+
+export interface TeamQuizQuestionLog {
+  questionIndex: number;
+  prompt: string;
+  page: string;
+  team: "A" | "B";
+  teamName: string;
+  correct: boolean;
+  timedOut: boolean;
+  points: number;
+}
+
+export const teamQuizzes = pgTable("team_quizzes", {
+  id: serial("id").primaryKey(),
+  title: text("title").notNull().default(""),
+  classroom: text("classroom").notNull().default(""),
+  teamAName: text("team_a_name").notNull(),
+  teamBName: text("team_b_name").notNull(),
+  scoreA: integer("score_a").notNull().default(0),
+  scoreB: integer("score_b").notNull().default(0),
+  winner: text("winner").notNull().default("تعادل"),
+  totalQuestions: integer("total_questions").notNull().default(10),
+  durationSec: integer("duration_sec").notNull().default(20),
+  details: jsonb("details")
+    .$type<TeamQuizQuestionLog[]>()
+    .notNull()
+    .default([]),
+  createdAt: timestamp("created_at", { withTimezone: true })
     .defaultNow()
     .notNull(),
 });

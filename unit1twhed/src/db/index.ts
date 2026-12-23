@@ -167,17 +167,21 @@ export async function ensureSchema(): Promise<void> {
         CREATE TABLE IF NOT EXISTS competitions (
           id SERIAL PRIMARY KEY,
           code TEXT NOT NULL UNIQUE,
+          title TEXT NOT NULL DEFAULT '',
           classroom TEXT NOT NULL DEFAULT '',
           status TEXT NOT NULL DEFAULT 'lobby',
           question_index INTEGER NOT NULL DEFAULT 0,
           duration_sec INTEGER NOT NULL DEFAULT 20,
           question_started_at TIMESTAMPTZ,
           reveal_started_at TIMESTAMPTZ,
+          finished_at TIMESTAMPTZ,
           created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         );
 
+        ALTER TABLE competitions ADD COLUMN IF NOT EXISTS title TEXT NOT NULL DEFAULT '';
         ALTER TABLE competitions ADD COLUMN IF NOT EXISTS duration_sec INTEGER NOT NULL DEFAULT 20;
         ALTER TABLE competitions ADD COLUMN IF NOT EXISTS reveal_started_at TIMESTAMPTZ;
+        ALTER TABLE competitions ADD COLUMN IF NOT EXISTS finished_at TIMESTAMPTZ;
 
         CREATE TABLE IF NOT EXISTS competition_players (
           id SERIAL PRIMARY KEY,
@@ -186,6 +190,21 @@ export async function ensureSchema(): Promise<void> {
           score INTEGER NOT NULL DEFAULT 0,
           answers JSONB NOT NULL DEFAULT '{}'::jsonb,
           joined_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+
+        CREATE TABLE IF NOT EXISTS team_quizzes (
+          id SERIAL PRIMARY KEY,
+          title TEXT NOT NULL DEFAULT '',
+          classroom TEXT NOT NULL DEFAULT '',
+          team_a_name TEXT NOT NULL,
+          team_b_name TEXT NOT NULL,
+          score_a INTEGER NOT NULL DEFAULT 0,
+          score_b INTEGER NOT NULL DEFAULT 0,
+          winner TEXT NOT NULL DEFAULT 'تعادل',
+          total_questions INTEGER NOT NULL DEFAULT 10,
+          duration_sec INTEGER NOT NULL DEFAULT 20,
+          details JSONB NOT NULL DEFAULT '[]'::jsonb,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         );
       `);
     })().catch((err) => {

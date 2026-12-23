@@ -1,9 +1,14 @@
 "use client";
 
+import type { TeamQuizQuestionLog } from "@/db/schema";
 import {
   COMPETITION_QUESTIONS,
+  DEFAULT_CLASSROOMS,
+  formatDateGregorianAr,
+  GRADE_TITLE,
   LESSON_SHORT_TITLE,
   shuffleArray,
+  SUBJECT_TITLE,
 } from "@/lib/lesson-data";
 import { DEFAULT_SETTINGS, normalizeSettings } from "@/lib/settings";
 import {
@@ -12,10 +17,19 @@ import {
   playQuestionResultSound,
   unlockAudioContext,
 } from "@/lib/sound-client";
+import {
+  getStoredTeacherToken,
+  saveTeacherToken,
+  teacherFetch,
+  UnauthorizedError,
+} from "@/lib/teacher-token";
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 export default function TwoTeamQuizPage() {
+  const [schoolName, setSchoolName] = useState(DEFAULT_SETTINGS.schoolName);
+  const [teacherName, setTeacherName] = useState(DEFAULT_SETTINGS.teacherName);
+  const [classroom, setClassroom] = useState("");
   const [teamAName, setTeamAName] = useState("فريق الإيمان ❤️");
   const [teamBName, setTeamBName] = useState("فريق الإحسان 🌟");
   const [scoreA, setScoreA] = useState(0);
@@ -34,7 +48,16 @@ export default function TwoTeamQuizPage() {
   const [roundNonce, setRoundNonce] = useState(1);
   const [lastEarned, setLastEarned] = useState<number | null>(null);
   const [muted, setMuted] = useState(false);
+  const [questionLogs, setQuestionLogs] = useState<TeamQuizQuestionLog[]>([]);
+
+  const [savingQuiz, setSavingQuiz] = useState(false);
+  const [savedQuizId, setSavedQuizId] = useState<number | null>(null);
+  const [saveErr, setSaveErr] = useState("");
+  const [showPinPrompt, setShowPinPrompt] = useState(false);
+  const [pinInput, setPinInput] = useState("");
+
   const lastBeepKeyRef = useRef<string>("");
+  const autoSavedRoundRef = useRef<number>(0);
 
   const currentQ = COMPETITION_QUESTIONS[qIdx] ?? COMPETITION_QUESTIONS[0];
 
@@ -53,6 +76,8 @@ export default function TwoTeamQuizPage() {
       .then((d) => {
         if (d?.settings) {
           const norm = normalizeSettings(d.settings);
+          setSchoolName(norm.schoolName);
+          setTeacherName(norm.teacherName);
           setDurationSec(norm.competition.seconds);
           setSecondsLeft(norm.competition.seconds);
         }
@@ -69,6 +94,63 @@ export default function TwoTeamQuizPage() {
     setLastEarned(null);
   }, [currentQ, roundNonce]);
 
+  const saveQuizToDb = useCallback(
+    async (
+      finalScoreA: number,
+      finalScoreB: number,
+      logs: TeamQuizQuestionLog[]
+    ) => {
+      if (!getStoredTeacherToken()) {
+        setShowPinPrompt(true);
+        return;
+      }
+      setSavingQuiz(true);
+      setSaveErr("");
+      try {
+        const res = await teacherFetch("/api/teacher/team-quizzes", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            classroom,
+            teamAName,
+            teamBName,
+            scoreA: finalScoreA,
+            scoreB: finalScoreB,
+            totalQuestions: COMPETITION_QUESTIONS.length,
+            durationSec,
+            details: logs,
+          }),
+        });
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok || !json?.ok || !json?.quiz?.id) {
+          throw new Error(json?.error ?? "تعذر الحفظ");
+        }
+        setSavedQuizId(json.quiz.id);
+        setShowPinPrompt(false);
+      } catch (err) {
+        if (err instanceof UnauthorizedError) {
+          setShowPinPrompt(true);
+        } else {
+          setSaveErr(err instanceof Error ? err.message : "تعذر حفظ المسابقة");
+        }
+      } finally {
+        setSavingQuiz(false);
+      }
+    },
+    [classroom, teamAName, teamBName, durationSec]
+  );
+
+  // Auto-save when finished if teacher token exists
+  useEffect(() => {
+    if (!finished || savedQuizId !== null || autoSavedRoundRef.current === roundNonce) {
+      return;
+    }
+    autoSavedRoundRef.current = roundNonce;
+    if (getStoredTeacherToken()) {
+      void saveQuizToDb(scoreA, scoreB, questionLogs);
+    }
+  }, [finished, savedQuizId, roundNonce, saveQuizToDb, scoreA, scoreB, questionLogs]);
+
   // Countdown tick + musical sound
   useEffect(() => {
     if (!started || finished || selected !== null) return;
@@ -76,6 +158,19 @@ export default function TwoTeamQuizPage() {
       playQuestionResultSound(false, {}, 0.8, muted);
       setSelected(-1);
       setLastEarned(0);
+      setQuestionLogs((prev) => [
+        ...prev,
+        {
+          questionIndex: qIdx,
+          prompt: currentQ.prompt,
+          page: currentQ.page,
+          team: turn,
+          teamName: turn === "A" ? teamAName : teamBName,
+          correct: false,
+          timedOut: true,
+          points: 0,
+        },
+      ]);
       return;
     }
 
@@ -87,15 +182,28 @@ export default function TwoTeamQuizPage() {
 
     const id = window.setTimeout(() => setSecondsLeft((s) => s - 1), 1000);
     return () => window.clearTimeout(id);
-  }, [started, finished, selected, secondsLeft, qIdx, roundNonce, muted]);
+  }, [
+    started,
+    finished,
+    selected,
+    secondsLeft,
+    qIdx,
+    roundNonce,
+    muted,
+    currentQ,
+    turn,
+    teamAName,
+    teamBName,
+  ]);
 
   function handleAnswer(idx: number, isCorrect: boolean) {
     unlockAudioContext();
     if (selected !== null) return;
     setSelected(idx);
+    let pts = 0;
     if (isCorrect) {
       const ratio = Math.max(0, Math.min(1, secondsLeft / durationSec));
-      const pts = Math.round(50 + 50 * ratio);
+      pts = Math.round(50 + 50 * ratio);
       setLastEarned(pts);
       playQuestionResultSound(true, {}, 0.85, muted);
       if (turn === "A") setScoreA((s) => s + pts);
@@ -104,6 +212,20 @@ export default function TwoTeamQuizPage() {
       setLastEarned(0);
       playQuestionResultSound(false, {}, 0.85, muted);
     }
+
+    setQuestionLogs((prev) => [
+      ...prev,
+      {
+        questionIndex: qIdx,
+        prompt: currentQ.prompt,
+        page: currentQ.page,
+        team: turn,
+        teamName: turn === "A" ? teamAName : teamBName,
+        correct: isCorrect,
+        timedOut: false,
+        points: pts,
+      },
+    ]);
   }
 
   function handleNext() {
@@ -119,19 +241,57 @@ export default function TwoTeamQuizPage() {
     setSecondsLeft(durationSec);
   }
 
+  async function handlePinLoginAndSave(e: React.FormEvent) {
+    e.preventDefault();
+    setSaveErr("");
+    try {
+      const res = await fetch("/api/teacher/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password: pinInput }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json?.token) {
+        setSaveErr(json?.error ?? "كلمة المرور غير صحيحة");
+        return;
+      }
+      saveTeacherToken(json.token);
+      setPinInput("");
+      await saveQuizToDb(scoreA, scoreB, questionLogs);
+    } catch {
+      setSaveErr("تعذر الاتصال بالخادم");
+    }
+  }
+
+  function startNewRound() {
+    unlockAudioContext();
+    setScoreA(0);
+    setScoreB(0);
+    setQIdx(0);
+    setTurn("A");
+    setSelected(null);
+    setFinished(false);
+    setSavedQuizId(null);
+    setSaveErr("");
+    setQuestionLogs([]);
+    setRoundNonce((r) => r + 1);
+    setSecondsLeft(durationSec);
+  }
+
   return (
     <div className="min-h-screen pb-12" onClick={() => unlockAudioContext()}>
-      <header className="pattern-bg text-white shadow">
+      <header className="no-print pattern-bg text-white shadow">
         <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3 px-4 py-4">
           <div>
             <h1 className="text-2xl font-black">
               🏆 مسابقة المجموعتين — {LESSON_SHORT_TITLE}
             </h1>
             <p className="text-xs font-bold text-emerald-100">
-              تنافس صفي مباشر على السبورة الذكية • خلط تلقائي ومؤثرات موسيقية
+              تنافس صفي مباشر على السبورة الذكية • مع الحفظ والطباعة في سجل
+              المعلم
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => {
@@ -147,6 +307,12 @@ export default function TwoTeamQuizPage() {
               {muted ? "🔇 صامت" : "🎵 الصوت مفعّل"}
             </button>
             <Link
+              href="/teacher/competitions"
+              className="rounded-xl bg-amber-300 px-3.5 py-2 text-sm font-black text-mosque-deep hover:bg-amber-200"
+            >
+              📚 سجل المسابقات
+            </Link>
+            <Link
               href="/teacher"
               className="rounded-xl bg-white px-4 py-2 text-sm font-black text-mosque-deep"
             >
@@ -157,6 +323,20 @@ export default function TwoTeamQuizPage() {
       </header>
 
       <main className="mx-auto max-w-5xl space-y-6 px-4 pt-6">
+        {/* Print-Only Header */}
+        <div className="hidden print:block border-b-2 border-mosque-teal pb-4">
+          <p className="text-xs font-black text-mosque-teal">
+            🕌 {schoolName} • {SUBJECT_TITLE} • {GRADE_TITLE}
+          </p>
+          <h1 className="mt-1 font-amiri text-3xl font-bold text-mosque-deep">
+            تقرير مسابقة المجموعتين — {LESSON_SHORT_TITLE}
+          </h1>
+          <p className="text-xs font-bold text-slate-600">
+            الشعبة: {classroom || "الكل"} • المعلم: {teacherName} • التاريخ:{" "}
+            {formatDateGregorianAr(new Date())}
+          </p>
+        </div>
+
         {/* Scoreboard */}
         <div className="grid grid-cols-2 gap-4">
           <div
@@ -171,7 +351,7 @@ export default function TwoTeamQuizPage() {
               {scoreA}
             </p>
             {started && !finished && turn === "A" && (
-              <span className="mt-2 inline-block rounded-full bg-mosque-mint px-3 py-0.5 text-xs font-black text-mosque-deep">
+              <span className="no-print mt-2 inline-block rounded-full bg-mosque-mint px-3 py-0.5 text-xs font-black text-mosque-deep">
                 🎯 دور هذه المجموعة
               </span>
             )}
@@ -187,7 +367,7 @@ export default function TwoTeamQuizPage() {
             <p className="text-lg font-black text-mosque-deep">{teamBName}</p>
             <p className="mt-1 text-4xl font-black text-amber-600">{scoreB}</p>
             {started && !finished && turn === "B" && (
-              <span className="mt-2 inline-block rounded-full bg-amber-100 px-3 py-0.5 text-xs font-black text-amber-900">
+              <span className="no-print mt-2 inline-block rounded-full bg-amber-100 px-3 py-0.5 text-xs font-black text-amber-900">
                 🎯 دور هذه المجموعة
               </span>
             )}
@@ -197,8 +377,31 @@ export default function TwoTeamQuizPage() {
         {!started && (
           <section className="card mx-auto max-w-xl p-6 space-y-4 text-center">
             <h2 className="text-2xl font-black text-mosque-deep">
-              تجهيز أسماء المجموعتين
+              تجهيز أسماء المجموعتين والشعبة
             </h2>
+
+            <div className="text-right">
+              <p className="mb-1.5 text-xs font-black text-slate-600">
+                🏫 الشعبة (تُحفظ في تقرير المسابقة):
+              </p>
+              <div className="flex flex-wrap gap-2">
+                {["", ...DEFAULT_CLASSROOMS].map((cls) => (
+                  <button
+                    key={cls || "all"}
+                    type="button"
+                    onClick={() => setClassroom(cls)}
+                    className={`rounded-xl border-2 px-4 py-2 text-xs font-black transition cursor-pointer ${
+                      classroom === cls
+                        ? "border-mosque-teal bg-mosque-teal text-white"
+                        : "border-emerald-200 bg-white text-mosque-deep hover:bg-mosque-mint"
+                    }`}
+                  >
+                    {cls || "جميع الشعب"}
+                  </button>
+                ))}
+              </div>
+            </div>
+
             <div className="grid gap-3 sm:grid-cols-2 text-right">
               <div>
                 <label className="mb-1 block text-xs font-black text-slate-600">
@@ -226,6 +429,8 @@ export default function TwoTeamQuizPage() {
               onClick={() => {
                 unlockAudioContext();
                 setStarted(true);
+                setSavedQuizId(null);
+                setQuestionLogs([]);
                 setRoundNonce((r) => r + 1);
                 setSecondsLeft(durationSec);
               }}
@@ -283,15 +488,32 @@ export default function TwoTeamQuizPage() {
               })}
             </div>
 
-            {selected !== null && (
-              <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
-                <span className="text-sm font-black text-mosque-deep">
-                  {selected === -1
-                    ? "⏰ انتهى الوقت! (0 نقطة)"
-                    : lastEarned && lastEarned > 0
-                      ? `🎉 إجابة صحيحة! +${lastEarned} نقطة حسب السرعة`
-                      : "❌ إجابة غير صحيحة (0 نقطة)"}
-                </span>
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+              <div className="flex items-center gap-3">
+                {selected !== null && (
+                  <span className="text-sm font-black text-mosque-deep">
+                    {selected === -1
+                      ? "⏰ انتهى الوقت! (0 نقطة)"
+                      : lastEarned && lastEarned > 0
+                        ? `🎉 إجابة صحيحة! +${lastEarned} نقطة حسب السرعة`
+                        : "❌ إجابة غير صحيحة (0 نقطة)"}
+                  </span>
+                )}
+                {questionLogs.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFinished(true);
+                      playCustomOrSynthEffect("complete", {}, 0.9, muted);
+                    }}
+                    className="rounded-xl border border-emerald-200 bg-white px-3 py-1.5 text-xs font-black text-mosque-deep hover:bg-mosque-mint cursor-pointer"
+                  >
+                    🏁 إنهاء وحفظ الآن
+                  </button>
+                )}
+              </div>
+
+              {selected !== null && (
                 <button
                   type="button"
                   onClick={handleNext}
@@ -301,13 +523,13 @@ export default function TwoTeamQuizPage() {
                     ? "🏆 إعلان الفائز"
                     : "السؤال التالي ⬅"}
                 </button>
-              </div>
-            )}
+              )}
+            </div>
           </section>
         )}
 
         {finished && (
-          <section className="card animate-pop p-8 text-center space-y-4">
+          <section className="card animate-pop p-6 sm:p-8 text-center space-y-5">
             <div className="text-6xl">🎉🏆🎉</div>
             <h2 className="text-3xl font-black text-mosque-deep">
               {scoreA > scoreB
@@ -319,26 +541,135 @@ export default function TwoTeamQuizPage() {
             <p className="text-lg font-bold text-slate-600">
               {teamAName}: {scoreA} نقطة • {teamBName}: {scoreB} نقطة
             </p>
-            <div className="flex justify-center gap-3 pt-2">
+
+            {/* Save status */}
+            <div className="no-print flex flex-col items-center gap-2">
+              {savedQuizId ? (
+                <span className="rounded-full border border-emerald-300 bg-emerald-50 px-4 py-1.5 text-sm font-black text-emerald-800">
+                  ✅ تم حفظ نتيجة المسابقة في سجل المعلم (#{savedQuizId})
+                </span>
+              ) : savingQuiz ? (
+                <span className="text-sm font-bold text-slate-500">
+                  ⏳ جارٍ حفظ المسابقة في قاعدة البيانات...
+                </span>
+              ) : null}
+
+              {saveErr && (
+                <p className="rounded-xl bg-rose-50 px-4 py-2 text-xs font-bold text-rose-700">
+                  ⚠️ {saveErr}
+                </p>
+              )}
+
+              {showPinPrompt && !savedQuizId && (
+                <form
+                  onSubmit={handlePinLoginAndSave}
+                  className="mt-2 flex flex-wrap items-center justify-center gap-2 rounded-2xl border border-amber-200 bg-amber-50 p-3"
+                >
+                  <span className="text-xs font-black text-amber-900">
+                    🔑 أدخل كلمة مرور المعلم لحفظ المسابقة:
+                  </span>
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    value={pinInput}
+                    onChange={(e) => setPinInput(e.target.value)}
+                    placeholder="••••••"
+                    required
+                    className="w-28 rounded-xl border border-amber-300 bg-white px-3 py-1.5 text-center font-bold outline-none"
+                  />
+                  <button type="submit" className="btn-primary px-4 py-1.5 text-xs">
+                    💾 حفظ الآن
+                  </button>
+                </form>
+              )}
+            </div>
+
+            {/* Question-by-question table (visible on screen & in print) */}
+            {questionLogs.length > 0 && (
+              <div className="overflow-x-auto text-right pt-2">
+                <table className="w-full border border-emerald-200 text-xs">
+                  <thead className="bg-mosque-mint font-black text-mosque-deep">
+                    <tr>
+                      <th className="border-b border-emerald-200 p-2">#</th>
+                      <th className="border-b border-emerald-200 p-2">السؤال</th>
+                      <th className="border-b border-emerald-200 p-2">
+                        المجموعة
+                      </th>
+                      <th className="border-b border-emerald-200 p-2">
+                        النتيجة
+                      </th>
+                      <th className="border-b border-emerald-200 p-2">
+                        النقاط
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {questionLogs.map((log, idx) => (
+                      <tr
+                        key={idx}
+                        className="border-b border-emerald-100 odd:bg-white even:bg-emerald-50/25"
+                      >
+                        <td className="p-2 font-black">
+                          {log.questionIndex + 1}
+                        </td>
+                        <td className="p-2 font-bold text-slate-800">
+                          {log.prompt}
+                        </td>
+                        <td className="p-2 font-bold">{log.teamName}</td>
+                        <td className="p-2 font-black">
+                          {log.timedOut
+                            ? "⏰ انتهى الوقت"
+                            : log.correct
+                              ? "✓ صحيحة"
+                              : "✗ خاطئة"}
+                        </td>
+                        <td className="p-2 font-black text-mosque-teal">
+                          +{log.points}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            <div className="no-print flex flex-wrap justify-center gap-3 pt-2">
               <button
                 type="button"
-                onClick={() => {
-                  unlockAudioContext();
-                  setScoreA(0);
-                  setScoreB(0);
-                  setQIdx(0);
-                  setTurn("A");
-                  setSelected(null);
-                  setFinished(false);
-                  setRoundNonce((r) => r + 1);
-                  setSecondsLeft(durationSec);
-                }}
+                onClick={() => window.print()}
                 className="btn-primary px-6 py-3"
+              >
+                🖨️ طباعة النتيجة (PDF)
+              </button>
+              {savedQuizId ? (
+                <Link
+                  href={`/teacher/competitions/team-${savedQuizId}`}
+                  className="btn-gold px-6 py-3"
+                >
+                  📄 التقرير الرسمي A4 (PDF)
+                </Link>
+              ) : (
+                <button
+                  type="button"
+                  disabled={savingQuiz}
+                  onClick={() => void saveQuizToDb(scoreA, scoreB, questionLogs)}
+                  className="btn-gold px-6 py-3"
+                >
+                  💾 حفظ في سجل المسابقات
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={startNewRound}
+                className="btn-ghost px-6 py-3"
               >
                 🔁 جولة جديدة
               </button>
-              <Link href="/teacher" className="btn-ghost px-6 py-3">
-                👨‍🏫 العودة للوحة المعلم
+              <Link href="/teacher/competitions" className="btn-ghost px-5 py-3">
+                📚 سجل المسابقات
+              </Link>
+              <Link href="/teacher" className="btn-ghost px-5 py-3">
+                👨‍🏫 لوحة المعلم
               </Link>
             </div>
           </section>
