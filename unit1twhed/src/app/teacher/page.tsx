@@ -19,6 +19,7 @@ import {
   normalizeSettings,
   type AppSettings,
 } from "@/lib/settings";
+import { StudentProgressEditorModal } from "@/components/StudentProgressEditorModal";
 import { TeacherSoundStudio } from "@/components/TeacherSoundStudio";
 import { type CustomSoundMeta } from "@/lib/sound-client";
 import {
@@ -521,6 +522,10 @@ function TeacherDashboardInner() {
     id: number;
     name: string;
     classroom: string;
+  } | null>(null);
+  const [progressEditor, setProgressEditor] = useState<{
+    student: StudentOverviewRow;
+    attemptId: number | null;
   } | null>(null);
 
   const loadOverview = useCallback(async () => {
@@ -1209,6 +1214,18 @@ function TeacherDashboardInner() {
                                           {att.score}/{att.maxScore} (
                                           {att.percent}%)
                                         </span>
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setProgressEditor({
+                                              student: st,
+                                              attemptId: att.id,
+                                            })
+                                          }
+                                          className="rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-black text-mosque-deep hover:bg-emerald-100 cursor-pointer"
+                                        >
+                                          🛠️ تعديل التقدم
+                                        </button>
                                       </div>
                                     </div>
 
@@ -1288,6 +1305,18 @@ function TeacherDashboardInner() {
                                 📄 تقرير PDF
                               </Link>
                             )}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setProgressEditor({
+                                  student: st,
+                                  attemptId: reportTarget?.id ?? null,
+                                })
+                              }
+                              className="rounded-xl border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs font-black text-amber-900 hover:bg-amber-100 cursor-pointer"
+                            >
+                              🛠️ التقدم
+                            </button>
                             <button
                               type="button"
                               onClick={() =>
@@ -1380,6 +1409,17 @@ function TeacherDashboardInner() {
             </div>
           </form>
         </div>
+      )}
+
+      {/* Student Lesson Progress Editor Modal */}
+      {progressEditor && (
+        <StudentProgressEditorModal
+          student={progressEditor.student}
+          initialAttemptId={progressEditor.attemptId}
+          enabledSlideKeys={settings.enabledSlideKeys}
+          onClose={() => setProgressEditor(null)}
+          onSaved={() => void loadOverview()}
+        />
       )}
     </div>
   );

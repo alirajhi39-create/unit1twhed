@@ -12,7 +12,7 @@ import type { AppSettings } from "@/lib/settings";
 import { teacherFetch, UnauthorizedError } from "@/lib/teacher-token";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
 interface DeviceReportPayload {
   id: number;
@@ -85,29 +85,85 @@ export default function PrintableCompetitionReportPage() {
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [unauth, setUnauth] = useState(false);
   const [error, setError] = useState("");
+  const [editingPlayer, setEditingPlayer] = useState<{
+    id: number;
+    name: string;
+  } | null>(null);
+  const [playerBusy, setPlayerBusy] = useState(false);
 
-  useEffect(() => {
+  const loadReport = useCallback(async () => {
     if (!cleanId) return;
     const endpoint = isTeam
       ? `/api/teacher/team-quizzes/${cleanId}`
       : `/api/teacher/competitions/${cleanId}`;
 
-    teacherFetch(endpoint)
-      .then((r) => r.json())
-      .then((d) => {
-        if (!d?.ok) {
-          setError(d?.error ?? "تعذر جلب تقرير المسابقة");
-          return;
-        }
-        setSettings(d.settings ?? null);
-        if (isTeam && d.quiz) setTeamQuiz(d.quiz);
-        else if (!isTeam && d.report) setDeviceReport(d.report);
-      })
-      .catch((err) => {
-        if (err instanceof UnauthorizedError) setUnauth(true);
-        else setError("تعذر الاتصال بالخادم");
-      });
+    try {
+      const r = await teacherFetch(endpoint);
+      const d = await r.json();
+      if (!d?.ok) {
+        setError(d?.error ?? "تعذر جلب تقرير المسابقة");
+        return;
+      }
+      setSettings(d.settings ?? null);
+      if (isTeam && d.quiz) setTeamQuiz(d.quiz);
+      else if (!isTeam && d.report) setDeviceReport(d.report);
+    } catch (err) {
+      if (err instanceof UnauthorizedError) setUnauth(true);
+      else setError("تعذر الاتصال بالخادم");
+    }
   }, [cleanId, isTeam]);
+
+  useEffect(() => {
+    void loadReport();
+  }, [loadReport]);
+
+  const duplicateCounts = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const p of deviceReport?.players ?? []) {
+      const n = p.name.trim().replace(/\s+/g, " ").toLowerCase();
+      map.set(n, (map.get(n) ?? 0) + 1);
+    }
+    return map;
+  }, [deviceReport?.players]);
+
+  async function handleSaveRename(e: React.FormEvent) {
+    e.preventDefault();
+    if (!deviceReport || !editingPlayer) return;
+    const cleaned = editingPlayer.name.trim().replace(/\s+/g, " ");
+    if (cleaned.length < 2) return;
+    setPlayerBusy(true);
+    try {
+      const res = await teacherFetch(
+        `/api/competitions/${deviceReport.code}/players/${editingPlayer.id}`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: cleaned }),
+        }
+      );
+      if (res.ok) {
+        setEditingPlayer(null);
+        await loadReport();
+      }
+    } finally {
+      setPlayerBusy(false);
+    }
+  }
+
+  async function handleDeletePlayer(playerId: number, name: string) {
+    if (!deviceReport) return;
+    if (!window.confirm(`هل تريد حذف «${name}» من نتائج المسابقة؟`)) return;
+    setPlayerBusy(true);
+    try {
+      const res = await teacherFetch(
+        `/api/competitions/${deviceReport.code}/players/${playerId}`,
+        { method: "DELETE" }
+      );
+      if (res.ok) await loadReport();
+    } finally {
+      setPlayerBusy(false);
+    }
+  }
 
   async function handleDownloadCsv() {
     if (!deviceReport) return;
@@ -212,6 +268,68 @@ export default function PrintableCompetitionReportPage() {
           </button>
         </div>
       </div>
+
+      {/* Non-print Player Rename & Duplicate Management */}
+      {deviceReport && deviceReport.players.length > 0 && (
+        <section className="no-print card mx-auto max-w-5xl p-4 sm:p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-black text-mosque-deep sm:text-base">
+              ✏️ تعديل أسماء الطلاب أو حذف الأسماء المكررة قبل الطباعة
+            </h2>
+            <span className="text-xs font-bold text-slate-500">
+              يُحدَّث التقرير والمنصة وملف CSV فوراً
+            </span>
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            {deviceReport.players.map((p, idx) => {
+              const isDup =
+                (duplicateCounts.get(
+                  p.name.trim().replace(/\s+/g, " ").toLowerCase()
+                ) ?? 0) > 1;
+              return (
+                <div
+                  key={p.id}
+                  className={`inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-black ${
+                    isDup
+                      ? "border-amber-400 bg-amber-50 text-amber-950"
+                      : "border-emerald-200 bg-white text-mosque-deep"
+                  }`}
+                >
+                  <span>
+                    {idx + 1}. {p.name} ({p.score})
+                  </span>
+                  {isDup && (
+                    <span className="rounded-full bg-amber-500 px-1.5 py-0.5 text-[10px] text-white">
+                      مكرر
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    disabled={playerBusy}
+                    onClick={() =>
+                      setEditingPlayer({ id: p.id, name: p.name })
+                    }
+                    className="rounded-full bg-emerald-50 px-2 py-0.5 hover:bg-emerald-100 cursor-pointer"
+                    title="تعديل الاسم"
+                  >
+                    ✏️
+                  </button>
+                  <button
+                    type="button"
+                    disabled={playerBusy}
+                    onClick={() => void handleDeletePlayer(p.id, p.name)}
+                    className="rounded-full bg-rose-50 px-2 py-0.5 text-rose-600 hover:bg-rose-100 cursor-pointer"
+                    title="حذف"
+                  >
+                    🗑️
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {/* Device Competition Printable A4 Report */}
       {deviceReport && (
@@ -439,6 +557,46 @@ export default function PrintableCompetitionReportPage() {
             <span>👨‍🏫 إشراف المعلم: {teacherName}</span>
           </footer>
         </article>
+      )}
+
+      {/* Rename Modal */}
+      {editingPlayer && (
+        <div className="no-print fixed inset-0 z-50 grid place-items-center bg-black/40 p-4">
+          <form
+            onSubmit={handleSaveRename}
+            className="card w-full max-w-md animate-pop p-6 space-y-4"
+          >
+            <h3 className="text-xl font-black text-mosque-deep">
+              ✏️ تعديل اسم الطالب في تقرير المسابقة
+            </h3>
+            <input
+              value={editingPlayer.name}
+              onChange={(e) =>
+                setEditingPlayer({ ...editingPlayer, name: e.target.value })
+              }
+              maxLength={40}
+              required
+              autoFocus
+              className="w-full rounded-xl border-2 border-emerald-200 bg-white px-3.5 py-2.5 text-lg font-bold outline-none focus:border-mosque-teal"
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setEditingPlayer(null)}
+                className="btn-ghost px-4 py-2 text-sm"
+              >
+                إلغاء
+              </button>
+              <button
+                type="submit"
+                disabled={playerBusy}
+                className="btn-primary px-5 py-2 text-sm"
+              >
+                {playerBusy ? "⏳..." : "💾 حفظ الاسم"}
+              </button>
+            </div>
+          </form>
+        </div>
       )}
     </div>
   );

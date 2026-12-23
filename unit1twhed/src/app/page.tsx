@@ -29,7 +29,7 @@ import {
   type CustomSoundMeta,
 } from "@/lib/sound-client";
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
 const STORAGE_PROGRESS_KEY = "tawhid_unit1_maratib_progress_v1";
 
@@ -167,7 +167,7 @@ export default function StudentLessonPage() {
     [activeSlides]
   );
 
-  function persistProgress(next: StudentProgress | null) {
+  const persistProgress = useCallback((next: StudentProgress | null) => {
     setProgress(next);
     if (typeof window === "undefined") return;
     try {
@@ -177,7 +177,71 @@ export default function StudentLessonPage() {
         window.localStorage.removeItem(STORAGE_PROGRESS_KEY);
       }
     } catch {}
-  }
+  }, []);
+
+  const syncProgressFromServer = useCallback(
+    async (current: StudentProgress | null, targetView?: "play" | "done") => {
+      if (!current?.attemptId) {
+        if (targetView) setView(targetView);
+        return;
+      }
+      try {
+        const res = await fetch(`/api/student/attempt/${current.attemptId}`, {
+          cache: "no-store",
+        });
+        if (res.status === 404) {
+          persistProgress(null);
+          if (targetView) setView("register");
+          return;
+        }
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok || !json?.ok || !json?.attempt) {
+          if (targetView) setView(targetView);
+          return;
+        }
+        const att = json.attempt as {
+          studentName: string;
+          classroom: string;
+          completedAt: number | null;
+          records: Record<string, SavedStationRecord>;
+        };
+        const firstIncompleteIdx = activeSlides.findIndex(
+          (s) => !att.records[s.key]
+        );
+        const nextIdx =
+          firstIncompleteIdx >= 0
+            ? firstIncompleteIdx
+            : Math.max(0, activeSlides.length - 1);
+
+        const synced: StudentProgress = {
+          ...current,
+          name: att.studentName || current.name,
+          classroom: att.classroom || current.classroom,
+          currentIndex: nextIdx,
+          completedAt: att.completedAt,
+          records: att.records ?? {},
+        };
+        setCertName(synced.name);
+        persistProgress(synced);
+
+        if (targetView) {
+          if (att.completedAt) setView("done");
+          else setView("play");
+        }
+      } catch {
+        if (targetView) setView(targetView);
+      }
+    },
+    [activeSlides, persistProgress]
+  );
+
+  // Sync saved student progress with server on initial load (reflects teacher edits)
+  useEffect(() => {
+    if (progress?.attemptId) {
+      void syncProgressFromServer(progress);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [progress?.attemptId, activeSlides.length]);
 
   async function handleStartJourney(e: React.FormEvent) {
     e.preventDefault();
@@ -458,7 +522,7 @@ export default function StudentLessonPage() {
                     {progress && !progress.completedAt && (
                       <button
                         type="button"
-                        onClick={() => setView("play")}
+                        onClick={() => void syncProgressFromServer(progress, "play")}
                         className="btn-gold px-5 py-4 text-base"
                       >
                         ▶️ متابعة رحلة {progress.name} (الشريحة{" "}
@@ -470,7 +534,7 @@ export default function StudentLessonPage() {
                     {progress && progress.completedAt && (
                       <button
                         type="button"
-                        onClick={() => setView("done")}
+                        onClick={() => void syncProgressFromServer(progress, "done")}
                         className="btn-ghost px-5 py-3.5 text-base"
                       >
                         🏆 عرض شهادة {progress.name}

@@ -13,7 +13,23 @@ import {
 import { teacherFetch } from "@/lib/teacher-token";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+
+interface LivePlayer {
+  id: number;
+  name: string;
+  score: number;
+  correctCount: number;
+  avgResponseMs: number | null;
+  answeredCurrent: boolean;
+  currentAnswer: {
+    option: number;
+    correct: boolean;
+    points: number;
+    responseMs?: number;
+    timedOut?: boolean;
+  } | null;
+}
 
 interface LiveCompetition {
   id: number;
@@ -32,21 +48,11 @@ interface LiveCompetition {
     page: string;
     answer?: number;
   };
-  players: Array<{
-    id: number;
-    name: string;
-    score: number;
-    correctCount: number;
-    avgResponseMs: number | null;
-    answeredCurrent: boolean;
-    currentAnswer: {
-      option: number;
-      correct: boolean;
-      points: number;
-      responseMs?: number;
-      timedOut?: boolean;
-    } | null;
-  }>;
+  players: LivePlayer[];
+}
+
+function normalizeName(s: string): string {
+  return s.trim().replace(/\s+/g, " ").toLowerCase();
 }
 
 export default function CompetitionBoardPage() {
@@ -62,6 +68,15 @@ export default function CompetitionBoardPage() {
   const [customSounds, setCustomSounds] = useState<
     Record<string, CustomSoundMeta>
   >({});
+
+  // Player rename / delete state
+  const [editingPlayer, setEditingPlayer] = useState<{
+    id: number;
+    name: string;
+  } | null>(null);
+  const [playerBusyId, setPlayerBusyId] = useState<number | null>(null);
+  const [playerErr, setPlayerErr] = useState("");
+  const [showManagePlayers, setShowManagePlayers] = useState(false);
 
   const lastBeepKeyRef = useRef<string>("");
   const lastRevealedQRef = useRef<number>(-1);
@@ -145,6 +160,32 @@ export default function CompetitionBoardPage() {
     }
   }, [comp, customSounds, volume, muted]);
 
+  // Detect duplicate player names in the same competition
+  const duplicateNameCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const p of comp?.players ?? []) {
+      const n = normalizeName(p.name);
+      counts.set(n, (counts.get(n) ?? 0) + 1);
+    }
+    return counts;
+  }, [comp?.players]);
+
+  const duplicateIdsToRemove = useMemo(() => {
+    const seen = new Set<string>();
+    const ids: number[] = [];
+    // Players are already sorted by score DESC then earliest ID ASC,
+    // so keeping the first seen keeps the highest-scoring / earliest entry.
+    for (const p of comp?.players ?? []) {
+      const n = normalizeName(p.name);
+      if (seen.has(n)) {
+        ids.push(p.id);
+      } else {
+        seen.add(n);
+      }
+    }
+    return ids;
+  }, [comp?.players]);
+
   async function sendAction(action: "start" | "reveal" | "next" | "finish") {
     unlockAudioContext();
     setBusyAction(true);
@@ -157,6 +198,87 @@ export default function CompetitionBoardPage() {
       await poll();
     } catch {
       window.alert("تأكد من تسجيل الدخول كمعلم للتحكم بالمسابقة");
+    } finally {
+      setBusyAction(false);
+    }
+  }
+
+  async function handleSavePlayerRename(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editingPlayer) return;
+    const cleaned = editingPlayer.name.trim().replace(/\s+/g, " ");
+    if (cleaned.length < 2) {
+      setPlayerErr("يرجى كتابة اسم من حرفين على الأقل");
+      return;
+    }
+    setPlayerBusyId(editingPlayer.id);
+    setPlayerErr("");
+    try {
+      const res = await teacherFetch(
+        `/api/competitions/${code}/players/${editingPlayer.id}`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: cleaned }),
+        }
+      );
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json?.ok) {
+        throw new Error(json?.error ?? "تعذر تعديل الاسم");
+      }
+      setEditingPlayer(null);
+      await poll();
+    } catch (err) {
+      setPlayerErr(
+        err instanceof Error ? err.message : "تأكد من تسجيل دخول المعلم"
+      );
+    } finally {
+      setPlayerBusyId(null);
+    }
+  }
+
+  async function handleDeletePlayer(player: LivePlayer) {
+    if (
+      !window.confirm(
+        `هل تريد حذف المتسابق «${player.name}» من هذه المسابقة؟`
+      )
+    ) {
+      return;
+    }
+    setPlayerBusyId(player.id);
+    try {
+      const res = await teacherFetch(
+        `/api/competitions/${code}/players/${player.id}`,
+        { method: "DELETE" }
+      );
+      if (!res.ok) throw new Error("failed");
+      await poll();
+    } catch {
+      window.alert("تعذر حذف المتسابق — تأكد من تسجيل دخول المعلم");
+    } finally {
+      setPlayerBusyId(null);
+    }
+  }
+
+  async function handleRemoveAllDuplicates() {
+    if (duplicateIdsToRemove.length === 0) return;
+    if (
+      !window.confirm(
+        `سيتم حذف ${duplicateIdsToRemove.length} دخول مكرر مع الإبقاء على الأعلى نقاطاً لكل اسم، هل تريد المتابعة؟`
+      )
+    ) {
+      return;
+    }
+    setBusyAction(true);
+    try {
+      for (const id of duplicateIdsToRemove) {
+        await teacherFetch(`/api/competitions/${code}/players/${id}`, {
+          method: "DELETE",
+        });
+      }
+      await poll();
+    } catch {
+      window.alert("تأكد من تسجيل دخول المعلم لحذف الأسماء المكررة");
     } finally {
       setBusyAction(false);
     }
@@ -201,11 +323,113 @@ export default function CompetitionBoardPage() {
     Math.min(100, Math.round((displaySeconds / durationSec) * 100))
   );
 
+  function renderDuplicateAlert() {
+    if (duplicateIdsToRemove.length === 0) return null;
+    return (
+      <div className="no-print mx-auto flex max-w-2xl flex-wrap items-center justify-between gap-3 rounded-2xl border-2 border-amber-300 bg-amber-50 px-4 py-2.5 text-right text-xs font-black text-amber-900">
+        <span>
+          ⚠️ يوجد {duplicateIdsToRemove.length} دخول مكرر بنفس الاسم في هذه
+          المسابقة
+        </span>
+        <button
+          type="button"
+          disabled={busyAction}
+          onClick={() => void handleRemoveAllDuplicates()}
+          className="rounded-xl bg-amber-500 px-3 py-1.5 text-xs font-black text-white hover:bg-amber-600 cursor-pointer"
+        >
+          🧹 حذف الأسماء المكررة تلقائياً
+        </button>
+      </div>
+    );
+  }
+
+  function renderPlayersManagementList() {
+    if (!comp || comp.players.length === 0) return null;
+    return (
+      <div className="no-print rounded-2xl border border-emerald-200 bg-white p-4 text-right space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-sm font-black text-mosque-deep">
+            👥 إدارة أسماء المتسابقين ({comp.players.length}) — تعديل الاسم أو
+            حذف الدخول المكرر:
+          </p>
+          {duplicateIdsToRemove.length > 0 && (
+            <button
+              type="button"
+              disabled={busyAction}
+              onClick={() => void handleRemoveAllDuplicates()}
+              className="rounded-xl bg-amber-500 px-3 py-1 text-xs font-black text-white hover:bg-amber-600 cursor-pointer"
+            >
+              🧹 حذف المكرر ({duplicateIdsToRemove.length})
+            </button>
+          )}
+        </div>
+
+        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+          {comp.players.map((p) => {
+            const isDup =
+              (duplicateNameCounts.get(normalizeName(p.name)) ?? 0) > 1;
+            const busy = playerBusyId === p.id;
+            return (
+              <div
+                key={p.id}
+                className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs font-bold ${
+                  isDup
+                    ? "border-amber-300 bg-amber-50/70"
+                    : "border-emerald-100 bg-emerald-50/30"
+                }`}
+              >
+                <div className="min-w-0">
+                  <p className="truncate font-black text-mosque-deep">
+                    🧑 {p.name}
+                    {isDup && (
+                      <span className="mr-1.5 rounded-full bg-amber-200 px-1.5 py-0.5 text-[10px] font-black text-amber-950">
+                        مكرر
+                      </span>
+                    )}
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    النقاط: {p.score} •{" "}
+                    {comp.status === "question"
+                      ? p.answeredCurrent
+                        ? "✓ أجاب"
+                        : "⏳ لم يجب"
+                      : `✓ ${p.correctCount}`}
+                  </p>
+                </div>
+
+                <div className="flex shrink-0 items-center gap-1">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      setPlayerErr("");
+                      setEditingPlayer({ id: p.id, name: p.name });
+                    }}
+                    title="تعديل اسم الطالب"
+                    className="rounded-lg border border-emerald-200 bg-white px-2 py-1 text-xs font-black text-mosque-deep hover:bg-mosque-mint cursor-pointer"
+                  >
+                    ✏️
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleDeletePlayer(p)}
+                    title="حذف المتسابق"
+                    className="rounded-lg border border-rose-200 bg-white px-2 py-1 text-xs font-black text-rose-600 hover:bg-rose-50 cursor-pointer"
+                  >
+                    🗑️
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  }
+
   return (
-    <div
-      className="min-h-screen pb-12"
-      onClick={() => unlockAudioContext()}
-    >
+    <div className="min-h-screen pb-12" onClick={() => unlockAudioContext()}>
       <header className="no-print pattern-bg text-white shadow">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-4">
           <div>
@@ -213,8 +437,7 @@ export default function CompetitionBoardPage() {
               📱 مسابقة الأجهزة الحية — {LESSON_SHORT_TITLE}
             </h1>
             <p className="text-xs font-bold text-emerald-100">
-              عدّاد موسيقي تفاعلي • انتقال تلقائي عند إجابة الجميع أو انتهاء
-              الوقت
+              عدّاد موسيقي تفاعلي • تعديل الأسماء وحذف المكررين • انتقال تلقائي
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2.5">
@@ -275,23 +498,60 @@ export default function CompetitionBoardPage() {
               </span>
             </div>
 
+            {renderDuplicateAlert()}
+
             <p className="text-xl font-black text-mosque-teal">
               👥 المتسابقون المنضمون ({comp.players.length}):
             </p>
-            <div className="flex flex-wrap justify-center gap-2">
+            <div className="flex flex-wrap justify-center gap-2.5">
               {comp.players.length === 0 ? (
                 <span className="text-sm font-bold text-slate-400">
                   بانتظار انضمام الطلاب...
                 </span>
               ) : (
-                comp.players.map((p) => (
-                  <span
-                    key={p.id}
-                    className="animate-pop rounded-full bg-mosque-mint px-4 py-2 text-base font-black text-mosque-deep"
-                  >
-                    🧑 {p.name}
-                  </span>
-                ))
+                comp.players.map((p) => {
+                  const isDup =
+                    (duplicateNameCounts.get(normalizeName(p.name)) ?? 0) > 1;
+                  const busy = playerBusyId === p.id;
+                  return (
+                    <div
+                      key={p.id}
+                      className={`animate-pop inline-flex items-center gap-2 rounded-full border px-3.5 py-1.5 text-base font-black ${
+                        isDup
+                          ? "border-amber-400 bg-amber-100 text-amber-950"
+                          : "border-emerald-200 bg-mosque-mint text-mosque-deep"
+                      }`}
+                    >
+                      <span>🧑 {p.name}</span>
+                      {isDup && (
+                        <span className="rounded-full bg-amber-500 px-2 py-0.5 text-[10px] text-white">
+                          مكرر
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => {
+                          setPlayerErr("");
+                          setEditingPlayer({ id: p.id, name: p.name });
+                        }}
+                        title="تعديل الاسم"
+                        className="rounded-full bg-white/90 px-2 py-0.5 text-xs hover:bg-white cursor-pointer"
+                      >
+                        ✏️
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleDeletePlayer(p)}
+                        title="حذف من الغرفة"
+                        className="rounded-full bg-white/90 px-2 py-0.5 text-xs text-rose-600 hover:bg-rose-50 cursor-pointer"
+                      >
+                        🗑️
+                      </button>
+                    </div>
+                  );
+                })
               )}
             </div>
 
@@ -337,10 +597,14 @@ export default function CompetitionBoardPage() {
               </div>
             </div>
 
+            {renderDuplicateAlert()}
+
             <TopThreePodium
               players={comp.players}
               totalQuestions={comp.totalQuestions}
             />
+
+            {renderPlayersManagementList()}
 
             <div className="no-print flex flex-wrap justify-center gap-3 pt-2">
               <button
@@ -381,6 +645,20 @@ export default function CompetitionBoardPage() {
               </span>
 
               <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowManagePlayers((v) => !v)}
+                  className={`rounded-full px-3.5 py-1 text-xs font-black transition cursor-pointer ${
+                    duplicateIdsToRemove.length > 0
+                      ? "bg-amber-400 text-mosque-deep animate-pulse"
+                      : "border border-emerald-200 bg-white text-mosque-deep hover:bg-mosque-mint"
+                  }`}
+                >
+                  👥 إدارة المتسابقين ({totalPlayers})
+                  {duplicateIdsToRemove.length > 0
+                    ? ` ⚠️ (${duplicateIdsToRemove.length} مكرر)`
+                    : ""}
+                </button>
                 <span className="rounded-full bg-emerald-50 px-4 py-1 text-sm font-black text-emerald-900 border border-emerald-200">
                   أجاب {answeredCount} من {totalPlayers} طالب
                 </span>
@@ -397,10 +675,8 @@ export default function CompetitionBoardPage() {
                   </span>
                 ) : (
                   <span className="rounded-full bg-mosque-teal px-4 py-1 text-sm font-black text-white">
-                    {allAnswered
-                      ? "⚡ أجاب الجميع!"
-                      : "⏰ انتهى الوقت!"}{" "}
-                    ({correctInCurrent}/{totalPlayers} إجابة صحيحة)
+                    {allAnswered ? "⚡ أجاب الجميع!" : "⏰ انتهى الوقت!"} (
+                    {correctInCurrent}/{totalPlayers} إجابة صحيحة)
                   </span>
                 )}
               </div>
@@ -421,6 +697,9 @@ export default function CompetitionBoardPage() {
                 }}
               />
             </div>
+
+            {(showManagePlayers || duplicateIdsToRemove.length > 0) &&
+              renderPlayersManagementList()}
 
             <h2 className="font-amiri text-3xl font-bold text-mosque-deep sm:text-4xl">
               {comp.question.prompt}
@@ -451,7 +730,8 @@ export default function CompetitionBoardPage() {
             {comp.status === "reveal" && comp.players.length > 0 && (
               <div className="rounded-2xl border border-emerald-200 bg-emerald-50/50 p-4 space-y-2">
                 <p className="text-sm font-black text-mosque-deep">
-                  📊 نتيجة الطلاب في هذا السؤال (الانتقال تلقائياً للسؤال التالي...):
+                  📊 نتيجة الطلاب في هذا السؤال (الانتقال تلقائياً للسؤال
+                  التالي...):
                 </p>
                 <div className="flex flex-wrap gap-2">
                   {comp.players.map((p) => {
@@ -466,7 +746,11 @@ export default function CompetitionBoardPage() {
                         }`}
                       >
                         {ans?.correct ? "✓" : "✗"} {p.name}{" "}
-                        {ans?.correct ? `+${ans.points}` : ans?.timedOut ? "(انتهى الوقت)" : "(0)"}
+                        {ans?.correct
+                          ? `+${ans.points}`
+                          : ans?.timedOut
+                            ? "(انتهى الوقت)"
+                            : "(0)"}
                       </span>
                     );
                   })}
@@ -485,7 +769,13 @@ export default function CompetitionBoardPage() {
                         : "bg-slate-100 text-slate-700"
                     }`}
                   >
-                    {idx === 0 ? "🥇" : idx === 1 ? "🥈" : idx === 2 ? "🥉" : `${idx + 1}.`}{" "}
+                    {idx === 0
+                      ? "🥇"
+                      : idx === 1
+                        ? "🥈"
+                        : idx === 2
+                          ? "🥉"
+                          : `${idx + 1}.`}{" "}
                     {p.name} ({p.score})
                   </span>
                 ))}
@@ -534,6 +824,56 @@ export default function CompetitionBoardPage() {
           </section>
         )}
       </main>
+
+      {/* Edit Player Name Modal */}
+      {editingPlayer && (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-black/40 p-4">
+          <form
+            onSubmit={handleSavePlayerRename}
+            className="card w-full max-w-md animate-pop p-6 space-y-4"
+          >
+            <h3 className="text-xl font-black text-mosque-deep">
+              ✏️ تعديل اسم المتسابق في المسابقة
+            </h3>
+            <div>
+              <label className="mb-1 block text-sm font-black text-slate-700">
+                الاسم الجديد
+              </label>
+              <input
+                value={editingPlayer.name}
+                onChange={(e) =>
+                  setEditingPlayer({ ...editingPlayer, name: e.target.value })
+                }
+                maxLength={40}
+                required
+                autoFocus
+                className="w-full rounded-xl border-2 border-emerald-200 bg-white px-3.5 py-2.5 text-lg font-bold outline-none focus:border-mosque-teal"
+              />
+            </div>
+            {playerErr && (
+              <p className="rounded-xl bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700">
+                ⚠️ {playerErr}
+              </p>
+            )}
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setEditingPlayer(null)}
+                className="btn-ghost px-4 py-2 text-sm"
+              >
+                إلغاء
+              </button>
+              <button
+                type="submit"
+                disabled={playerBusyId === editingPlayer.id}
+                className="btn-primary px-5 py-2 text-sm"
+              >
+                {playerBusyId === editingPlayer.id ? "⏳..." : "💾 حفظ الاسم"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

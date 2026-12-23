@@ -53,6 +53,22 @@ export default function PlayCompetitionRoomPage() {
   );
   const [nameInput, setNameInput] = useState("");
   const [joining, setJoining] = useState(false);
+  const [removedNotice, setRemovedNotice] = useState("");
+  const sessionKey = `mosque_comp_player_${code}`;
+
+  // Restore tab session so page refresh does not duplicate player
+  useEffect(() => {
+    if (!code || typeof window === "undefined") return;
+    try {
+      const raw = window.sessionStorage.getItem(sessionKey);
+      if (raw) {
+        const parsed = JSON.parse(raw) as { id?: number; name?: string };
+        if (typeof parsed?.id === "number" && typeof parsed?.name === "string") {
+          setPlayer({ id: parsed.id, name: parsed.name });
+        }
+      }
+    } catch {}
+  }, [code, sessionKey]);
 
   // Per-question shuffled options on each student's device
   const [shuffledOptions, setShuffledOptions] = useState<
@@ -133,6 +149,29 @@ export default function PlayCompetitionRoomPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [comp?.questionIndex, comp?.question?.id]);
 
+  // Sync teacher name edits & handle teacher deleting duplicate player
+  useEffect(() => {
+    if (!comp || !player) return;
+    const me = comp.players.find((p) => p.id === player.id);
+    if (!me) {
+      setPlayer(null);
+      try {
+        window.sessionStorage.removeItem(sessionKey);
+      } catch {}
+      setRemovedNotice(
+        "تم إزالة هذا الدخول من الغرفة بواسطة المعلم (أو لوجود اسم مكرر)."
+      );
+      return;
+    }
+    if (me.name !== player.name) {
+      const updated = { id: player.id, name: me.name };
+      setPlayer(updated);
+      try {
+        window.sessionStorage.setItem(sessionKey, JSON.stringify(updated));
+      } catch {}
+    }
+  }, [comp, player, sessionKey]);
+
   // Audio feedback when question reveals or finishes
   useEffect(() => {
     if (!comp || !player) return;
@@ -162,6 +201,7 @@ export default function PlayCompetitionRoomPage() {
     const cleaned = nameInput.trim();
     if (cleaned.length < 2) return;
     setJoining(true);
+    setRemovedNotice("");
     try {
       const res = await fetch(`/api/competitions/${code}`, {
         method: "POST",
@@ -171,6 +211,12 @@ export default function PlayCompetitionRoomPage() {
       const json = await res.json();
       if (res.ok && json?.player) {
         setPlayer(json.player);
+        try {
+          window.sessionStorage.setItem(
+            sessionKey,
+            JSON.stringify(json.player)
+          );
+        } catch {}
       }
     } finally {
       setJoining(false);
@@ -236,6 +282,11 @@ export default function PlayCompetitionRoomPage() {
           <h1 className="text-2xl font-black text-mosque-deep">
             غرفة المسابقة #{code}
           </h1>
+          {removedNotice && (
+            <p className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-bold text-amber-900">
+              ℹ️ {removedNotice}
+            </p>
+          )}
           <form onSubmit={handleJoin} className="space-y-4">
             <input
               value={nameInput}
